@@ -11,9 +11,11 @@ type Tournament = {
   team_b: string;
   score_a: number;
   score_b: number;
+  team_a_extra_points: number;
+  team_b_extra_points: number;
 };
 
-type Winner = { id: string; sport: string; winner_name: string };
+type Winner = { id: string; sport: string; winner_name: string; winner_team: "team_a" | "team_b" | null };
 
 type News = {
   id: string;
@@ -57,7 +59,9 @@ const SPORTS = [
   "Kho-kho Women",
   "Walkathon",
   "Duothon",
-  "Cyclothon"
+  "Cyclothon",
+  "Fitrocks",
+  "Pickleball"
 ];
 
 function getIndiaDate() {
@@ -85,13 +89,14 @@ export default function Home() {
   const [tournament, setTournament] = useState<Tournament | null>(null);
   const [winners, setWinners] = useState<Winner[]>([]);
   const [winnerDrafts, setWinnerDrafts] = useState<Record<string, string>>({});
+  const [winnerTeamDrafts, setWinnerTeamDrafts] = useState<Record<string, "team_a" | "team_b" | "">>({});
   const [news, setNews] = useState<News[]>([]);
   const [events, setEvents] = useState<ArenaEvent[]>([]);
   const [user, setUser] = useState<string | null>(null);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [page, setPage] = useState<"news" | "scores" | "winners" | "events">("news");
+  const [page, setPage] = useState<"news" | "winners" | "events" | "leaderboard">("news");
 
   const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState("");
@@ -111,6 +116,12 @@ export default function Home() {
   const isOwner = !!user;
   const today = getIndiaDate();
   const todaysEvents = events.filter(event => event.event_date === today);
+  const goldA = winners.filter(item => item.winner_name?.trim() && item.winner_team === "team_a").length;
+  const goldB = winners.filter(item => item.winner_name?.trim() && item.winner_team === "team_b").length;
+  const bonusA = tournament?.team_a_extra_points || 0;
+  const bonusB = tournament?.team_b_extra_points || 0;
+  const pointsA = goldA * 10 + bonusA;
+  const pointsB = goldB * 10 + bonusB;
 
   async function load() {
     const [
@@ -135,6 +146,9 @@ export default function Home() {
       setWinners(w || []);
       setWinnerDrafts(
         Object.fromEntries((w || []).map(item => [item.sport, item.winner_name]))
+      );
+      setWinnerTeamDrafts(
+        Object.fromEntries((w || []).map(item => [item.sport, item.winner_team || ""]))
       );
     }
 
@@ -183,15 +197,50 @@ export default function Home() {
     load();
   }
 
-  async function saveWinner(sport: string, id: string | undefined, winner_name: string) {
+  async function saveWinner(
+    sport: string,
+    id: string | undefined,
+    winner_name: string,
+    winner_team: "team_a" | "team_b" | "" 
+  ) {
     if (!user) return;
 
+    const values = { winner_name: winner_name.trim(), winner_team: winner_team || null };
     const result = id
-      ? await db.from("winners").update({ winner_name }).eq("id", id)
-      : await db.from("winners").insert({ sport, winner_name });
+      ? await db.from("winners").update(values).eq("id", id)
+      : await db.from("winners").insert({ sport, ...values });
 
-    setMessage(result.error ? result.error.message : "Winner saved and synced.");
+    setMessage(result.error ? result.error.message : "Winner and team saved. Gold medal count updated.");
     load();
+  }
+
+  async function awardPoints(team: "team_a" | "team_b", points: 5 | 3 | 2 | 1) {
+    if (!user || !tournament || busy) return;
+
+    if (team === "team_a") {
+      await updateTournament({ team_a_extra_points: bonusA + points });
+    } else {
+      await updateTournament({ team_b_extra_points: bonusB + points });
+    }
+  }
+
+  async function resetMatchDetails() {
+    if (!user || !tournament || busy) return;
+    const confirmed = confirm(
+      "Reset tournament name, team names, match scores and bonus points to the original settings? Winner records, news and events will stay unchanged."
+    );
+    if (!confirmed) return;
+
+    await updateTournament({
+      name: "The Pearl Sports Fest 26-27",
+      team_a: "Vayu Vikings",
+      team_b: "Agni Strikers",
+      score_a: 0,
+      score_b: 0,
+      team_a_extra_points: 0,
+      team_b_extra_points: 0
+    });
+    setEditing(false);
   }
 
   async function publishNews(e: FormEvent) {
@@ -340,9 +389,9 @@ export default function Home() {
 
       <nav className="nav">
         <button className={page === "news" ? "active" : ""} onClick={() => setPage("news")}>📰 News</button>
-        <button className={page === "scores" ? "active" : ""} onClick={() => setPage("scores")}>📊 Live Scores</button>
         <button className={page === "winners" ? "active" : ""} onClick={() => setPage("winners")}>🏆 Winners</button>
         <button className={page === "events" ? "active" : ""} onClick={() => setPage("events")}>📅 Scheduled Events</button>
+        <button className={page === "leaderboard" ? "active" : ""} onClick={() => setPage("leaderboard")}>🥇 Leaderboard</button>
       </nav>
 
       {page === "news" && (
@@ -404,82 +453,6 @@ export default function Home() {
         </section>
       )}
 
-      {page === "scores" && (
-        <section>
-          <h2>📊 Live Scoreboard</h2>
-
-          {!tournament ? (
-            <div className="panel">Loading tournament...</div>
-          ) : (
-            <>
-              {isOwner && editing && (
-                <div className="panel stack" style={{ marginBottom: 14 }}>
-                  <label>
-                    Tournament name
-                    <input defaultValue={tournament.name} id="eventName" />
-                  </label>
-                  <div className="row">
-                    <label>
-                      Team 1
-                      <input defaultValue={tournament.team_a} id="teamA" />
-                    </label>
-                    <label>
-                      Team 2
-                      <input defaultValue={tournament.team_b} id="teamB" />
-                    </label>
-                  </div>
-                  <button
-                    className="btn primary"
-                    onClick={() => updateTournament({
-                      name: (document.getElementById("eventName") as HTMLInputElement).value,
-                      team_a: (document.getElementById("teamA") as HTMLInputElement).value,
-                      team_b: (document.getElementById("teamB") as HTMLInputElement).value
-                    })}
-                  >
-                    Save match details
-                  </button>
-                </div>
-              )}
-
-              <div className="grid">
-                {[
-                  { name: tournament.team_a, score: tournament.score_a, key: "score_a" as const },
-                  { name: tournament.team_b, score: tournament.score_b, key: "score_b" as const }
-                ].map((team, i) => (
-                  <div className="panel team" key={i}>
-                    <h3>{team.name}</h3>
-                    <div className="score">{team.score}</div>
-                    {isOwner && (
-                      <div className="controls">
-                        <button disabled={busy} onClick={() => updateTournament({ [team.key]: Math.max(0, team.score - 1) })}>−</button>
-                        <button className="btn primary" disabled={busy} onClick={() => updateTournament({ [team.key]: team.score + 1 })}>+</button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <div className="panel status">
-                <div className="muted">MATCH STATUS</div>
-                <strong>
-                  {tournament.score_a === tournament.score_b
-                    ? "MATCH DRAWN"
-                    : tournament.score_a > tournament.score_b
-                    ? `${tournament.team_a} LEADING`
-                    : `${tournament.team_b} LEADING`}
-                </strong>
-              </div>
-
-              {isOwner && (
-                <button className="btn danger" style={{ width: "100%", marginTop: 12 }} onClick={() => updateTournament({ score_a: 0, score_b: 0 })}>
-                  ↻ Reset scores
-                </button>
-              )}
-            </>
-          )}
-        </section>
-      )}
-
       {page === "winners" && (
         <section className="stack">
           <div>
@@ -496,15 +469,45 @@ export default function Home() {
                 <div style={{ flex: 1 }}>
                   <strong>{sport}</strong>
                   {isOwner ? (
-                    <input
-                      aria-label={`${sport} winner`}
-                      value={winnerDrafts[sport] ?? ""}
-                      placeholder="Enter winner's name"
-                      onChange={e => setWinnerDrafts(old => ({ ...old, [sport]: e.target.value }))}
-                      onBlur={e => saveWinner(sport, winner?.id, e.target.value)}
-                    />
+                    <div className="stack">
+                      <input
+                        aria-label={`${sport} winner`}
+                        value={winnerDrafts[sport] ?? ""}
+                        placeholder="Enter winner's name"
+                        onChange={e => setWinnerDrafts(old => ({ ...old, [sport]: e.target.value }))}
+                      />
+                      <select
+                        aria-label={`${sport} winning team`}
+                        value={winnerTeamDrafts[sport] ?? ""}
+                        onChange={e => setWinnerTeamDrafts(old => ({
+                          ...old,
+                          [sport]: e.target.value as "team_a" | "team_b" | ""
+                        }))}
+                      >
+                        <option value="">Select winning team</option>
+                        <option value="team_a">{tournament?.team_a || "Team 1"}</option>
+                        <option value="team_b">{tournament?.team_b || "Team 2"}</option>
+                      </select>
+                      <button
+                        className="btn primary"
+                        disabled={busy}
+                        onClick={() => saveWinner(
+                          sport,
+                          winner?.id,
+                          winnerDrafts[sport] ?? "",
+                          winnerTeamDrafts[sport] ?? ""
+                        )}
+                      >
+                        Save winner
+                      </button>
+                    </div>
                   ) : (
-                    <div className="muted">{winner?.winner_name || "Not announced"}</div>
+                    <div className="muted">
+                      {winner?.winner_name || "Not announced"}
+                      {winner?.winner_name && winner.winner_team
+                        ? ` · ${winner.winner_team === "team_a" ? tournament?.team_a : tournament?.team_b}`
+                        : ""}
+                    </div>
                   )}
                 </div>
                 <span className="badge">{winner?.winner_name ? "WINNER" : "PENDING"}</span>
@@ -588,6 +591,79 @@ export default function Home() {
         </section>
       )}
 
+      {page === "leaderboard" && (
+        <section className="stack">
+          <div>
+            <h2>🥇 ARENA Leaderboard</h2>
+            <p className="muted">Each gold medal earns 10 points. Owner bonus points are added to the total.</p>
+          </div>
+
+          {!tournament ? (
+            <div className="panel">Loading leaderboard...</div>
+          ) : (
+            <>
+              <div className="grid">
+                <div className="panel team">
+                  <h3>{tournament.team_a}</h3>
+                  <div className="score">{goldA} 🥇</div>
+                  <p className="muted">Gold medals</p>
+                  <div className="score">{pointsA}</div>
+                  <p className="muted">Total points</p>
+                  {isOwner && (
+                    <div className="stack">
+                      <p><strong>Award bonus points</strong></p>
+                      <div className="controls">
+                        {([5, 3, 2, 1] as const).map(value => (
+                          <button key={value} disabled={busy} onClick={() => awardPoints("team_a", value)}>+{value}</button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="panel team">
+                  <h3>{tournament.team_b}</h3>
+                  <div className="score">{goldB} 🥇</div>
+                  <p className="muted">Gold medals</p>
+                  <div className="score">{pointsB}</div>
+                  <p className="muted">Total points</p>
+                  {isOwner && (
+                    <div className="stack">
+                      <p><strong>Award bonus points</strong></p>
+                      <div className="controls">
+                        {([5, 3, 2, 1] as const).map(value => (
+                          <button key={value} disabled={busy} onClick={() => awardPoints("team_b", value)}>+{value}</button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="panel status">
+                <div className="muted">CURRENT LEADER</div>
+                <strong>
+                  {pointsA === pointsB
+                    ? "TIED"
+                    : pointsA > pointsB
+                    ? tournament.team_a
+                    : tournament.team_b}
+                </strong>
+                <p className="muted">
+                  Gold medal count: {goldA}–{goldB} · Bonus points: {bonusA}–{bonusB}
+                </p>
+              </div>
+
+              {isOwner && (
+                <p className="muted">
+                  Bonus points are added to the selected team's total and saved automatically.
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
       <section className="panel admin stack">
         <div className="row">
           <strong>⚙️ Administration</strong>
@@ -613,6 +689,40 @@ export default function Home() {
           <div className="stack">
             <button className="btn secondary" onClick={() => setEditing(!editing)}>
               {editing ? "Close match editor" : "Edit match details"}
+            </button>
+
+            {editing && tournament && (
+              <div className="panel stack">
+                <label>
+                  Tournament name
+                  <input defaultValue={tournament.name} id="eventName" />
+                </label>
+                <div className="row">
+                  <label>
+                    Team 1
+                    <input defaultValue={tournament.team_a} id="teamA" />
+                  </label>
+                  <label>
+                    Team 2
+                    <input defaultValue={tournament.team_b} id="teamB" />
+                  </label>
+                </div>
+                <button
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={() => updateTournament({
+                    name: (document.getElementById("eventName") as HTMLInputElement).value,
+                    team_a: (document.getElementById("teamA") as HTMLInputElement).value,
+                    team_b: (document.getElementById("teamB") as HTMLInputElement).value
+                  })}
+                >
+                  Save match details
+                </button>
+              </div>
+            )}
+
+            <button className="btn danger" disabled={busy} onClick={resetMatchDetails}>
+              ↻ Reset Match Details
             </button>
             <button className="btn secondary" onClick={signOut}>Log out</button>
           </div>
